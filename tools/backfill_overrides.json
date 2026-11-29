@@ -1,0 +1,143 @@
+{
+  "_comment": "Hand-written player-facing notes used by tools/backfill_notes.py instead of the automatic rewrite (release bodies that were prose or internal QA reports). Keys: builds repo -> tag -> sections.",
+  "RosacePony/RosaceStudio-builds": {
+    "v0.1.0": {
+      "New": [
+        "First preview of Rosace Studio, a simple multitrack audio editor for Windows",
+        "Import mono or stereo WAV files, one track each",
+        "Gain, pan and mute per track, with play/stop and waveforms",
+        "Save and reopen your projects",
+        "Export your mix as a stereo WAV file (48 kHz, 24-bit)"
+      ],
+      "Changes": [
+        "Early preview: no recording, MIDI, plugins, clip editing or undo yet",
+        "Projects point to your audio files instead of copying them: keep the files where they are",
+        "Save before closing: there is no unsaved-changes warning yet"
+      ]
+    },
+    "v0.1.1": {
+      "New": [
+        "File, Edit, View, Transport and Help menus with keyboard shortcuts",
+        "Save As, and a Save / Discard / Cancel prompt before you lose changes",
+        "Start Page: create a named project, open one or continue a recent project",
+        "Rosace artwork in the header, the About window, the Start Page and the app icon"
+      ],
+      "Changes": [
+        "Home takes you back to the Start Page without closing your session (playback stops)"
+      ]
+    },
+    "v0.1.2": {
+      "New": [
+        "Settings > Appearance with 11 themes: Black & White, White & Black, Nord, Dracula, Solarized Dark and Light, Gruvbox Dark, Catppuccin Mocha and Latte, Tokyo Night and Rose Pine (your choice is remembered)"
+      ],
+      "Changes": [
+        "Rounded panels, buttons, menus and dialogs"
+      ],
+      "Fixes": [
+        "The Rosace logo no longer flickers"
+      ]
+    },
+    "v0.1.3": {
+      "New": [
+        "MP3 support: import MP3 and WAV files side by side",
+        "Drag files from Explorer onto a track, or onto the empty lane to make a new track",
+        "Clips with real waveforms that you can move along the timeline; overlapping clips mix and export correctly",
+        "Solo on every track, and live level meters for each track and the master",
+        "Listen to a single clip or track without losing your playback position"
+      ],
+      "Changes": [
+        "The mixer and the timeline share the same selection and controls",
+        "Older projects are upgraded when you open them (keep a copy if you still use an older version)"
+      ]
+    },
+    "v0.1.4": {
+      "New": [
+        "Reworked workspace: compact menu and toolbar, a large time display, a track inspector, slimmer track headers and a docked mixer with vertical faders",
+        "Level meters from -60 to 0 dB with peak readouts and a clipping warning",
+        "Optional Nocturne theme (charcoal, violet and cyan)"
+      ],
+      "Changes": [
+        "The inspector, the track headers and the mixer always show the same settings",
+        "Black & White stays the default theme"
+      ]
+    },
+    "v0.1.5": {
+      "New": [
+        "Browser panel with Instruments, Effects and Samples tabs",
+        "Samples: pick a folder, browse its WAV and MP3 files and import one at the playhead"
+      ],
+      "Changes": [
+        "F3, the View menu and the Mixer button all open the same mixer",
+        "The mixer and the browser can be open together and light up when active",
+        "Instruments and effects are not available yet (the tabs say so)"
+      ]
+    },
+    "v0.1.6": {
+      "New": [
+        "Piano Roll (F2): draw notes on a grid and set their pitch, start, length and velocity",
+        "Built-in Sine instrument that plays your notes, in playback and in exports",
+        "Gain and Drive effects on every track: adjust, bypass, remove and reorder them",
+        "The Inspector (F1) shows the selected track's chain of instruments and effects"
+      ],
+      "Changes": [
+        "The Inspector (F1), Piano Roll (F2) and Mixer (F3) share the bottom panel; F4 opens the Browser on the right",
+        "Projects with notes or effects use a new format that older versions can't open (keep a copy for them)"
+      ]
+    },
+    "v0.1.7": {
+      "Changes": [
+        "Play, stop and the time display now sit in a bar at the bottom, under the Inspector, Piano Roll and Mixer, with the F1-F4 panel buttons on its right",
+        "On narrow windows, scroll the bar sideways to reach every control"
+      ]
+    },
+    "v0.1.8": {
+      "New": [
+        "Samples folder tree: open folders one level at a time and search the files you have opened"
+      ],
+      "Changes": [
+        "Files inside sub-folders import at the playhead too"
+      ],
+      "Fixes": [
+        "Space reliably switches between Play and Pause, even when pressed quickly, and no longer triggers while you type or in dialogs",
+        "Pause and resume keep the playback position"
+      ]
+    },
+    "v0.1.9": {
+      "New": [
+        "Drag samples from the browser onto any track and time, or onto the empty lane",
+        "Move clips along the timeline and between tracks (Escape cancels)",
+        "Delete and duplicate clips",
+        "Undo and redo your last 32 edits"
+      ],
+      "Changes": [
+        "Dropping files from Explorer works anywhere in the scrolled timeline"
+      ]
+    },
+    "v0.1.10": {
+      "Changes": [
+        "Removed the duplicate Save and Import buttons from the bottom bar: use the File menu, Ctrl+S / Ctrl+I or drag and drop",
+        "The bottom bar fits narrower windows"
+      ]
+    },
+    "v0.1.11": {
+      "Changes": [
+        "New interface icons for playback, panels, the Samples browser, settings and editing",
+        "Icons follow your theme and keep their tooltips"
+      ]
+    },
+    "v0.1.12": {
+      "Changes": [
+        "Play/Pause, Stop and the Inspector, Piano Roll, Mixer and Browser buttons are now icons, with tooltips that show their shortcuts (Space, F1-F4)"
+      ]
+    },
+    "v0.1.13": {
+      "New": [
+        "Device Rack (F1): the Sine, Gain and Drive devices side by side; scroll sideways to see more",
+        "View > Show track controls for the selected track and clip"
+      ],
+      "Changes": [
+        "Existing projects open as before"
+      ]
+    }
+  }
+}

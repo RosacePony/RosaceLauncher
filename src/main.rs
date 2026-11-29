@@ -3,6 +3,7 @@
 mod catalog;
 mod core;
 mod install;
+mod patchnotes;
 mod state;
 mod ui;
 mod updater;
@@ -54,6 +55,9 @@ pub enum Msg {
     LauncherUpdate(Result<Option<updater::Update>, String>),
     DoLauncherUpdate,
     LauncherUpdateFailed(String),
+    Notes(String, Result<patchnotes::Notes, String>),
+    Tab(ui::Tab),
+    OpenNoteLink(String),
 }
 
 pub struct App {
@@ -73,6 +77,11 @@ pub struct App {
     pub launcher_update: Option<updater::Update>,
     pub launcher_updating: bool,
     pub launcher_update_error: Option<String>,
+    /// Patch notes per title id (titles with a repo only).
+    pub notes: HashMap<String, patchnotes::TitleNotes>,
+    /// Next notes load skips the disk-cache freshness window (Refresh button).
+    pub force_notes: bool,
+    pub tab: ui::Tab,
 }
 
 impl App {
@@ -94,6 +103,9 @@ impl App {
             launcher_update: None,
             launcher_updating: false,
             launcher_update_error: None,
+            notes: HashMap::new(),
+            force_notes: false,
+            tab: ui::Tab::Overview,
         };
         let task = Task::batch([app.load_task(), app.check_launcher_task()]);
         (app, task)
@@ -118,6 +130,19 @@ impl App {
                 (id, r)
             },
             |(id, r)| Msg::Release(id, r),
+        )
+    }
+
+    fn notes_task(&mut self, t: &catalog::Title) -> Task<Msg> {
+        let (client, dir, id, repo, force) = (self.core.client.clone(), self.core.data_dir.clone(), t.id.clone(), t.repo.clone(), self.force_notes);
+        let entry = self.notes.entry(id.clone()).or_insert_with(|| patchnotes::load_cache(&dir, &id).map(patchnotes::TitleNotes::from_cache).unwrap_or_default());
+        entry.loading = true;
+        Task::perform(
+            async move {
+                let r = patchnotes::load(&client, patchnotes::API, &dir, &id, &repo, force).await;
+                (id, r)
+            },
+            |(id, r)| Msg::Notes(id, r),
         )
     }
 
@@ -156,6 +181,12 @@ impl App {
                 }
                 self.releases.clear();
                 let mut tasks = Vec::new();
+                let with_repo: Vec<catalog::Title> = self.titles.iter().filter(|t| ui::has_patch_notes(&t.title)).map(|t| t.title.clone()).collect();
+                self.notes.retain(|id, _| with_repo.iter().any(|t| &t.id == id));
+                for t in &with_repo {
+                    tasks.push(self.notes_task(t));
+                }
+                self.force_notes = false;
                 for t in &self.titles {
                     if t.title.installable() {
                         tasks.push(self.release_task(&t.title.id));
@@ -290,6 +321,7 @@ impl App {
             }
             Msg::Refresh => {
                 self.loading = true;
+                self.force_notes = true;
                 self.load_task()
             }
             Msg::Tick => {
@@ -321,6 +353,28 @@ impl App {
             Msg::LauncherUpdateFailed(e) => {
                 self.launcher_updating = false;
                 self.launcher_update_error = Some(e);
+                Task::none()
+            }
+            Msg::Notes(id, r) => {
+                let entry = self.notes.entry(id).or_default();
+                match r {
+                    Ok(n) => *entry = patchnotes::TitleNotes::from_notes(n),
+                    Err(e) => {
+                        entry.loading = false;
+                        entry.error = Some(e);
+                    }
+                }
+                Task::none()
+            }
+            Msg::Tab(tab) => {
+                self.tab = tab;
+                Task::none()
+            }
+            Msg::OpenNoteLink(url) => {
+                // Only links that really are in a loaded release note.
+                if self.notes.values().any(|n| patchnotes::links(&n.entries).any(|l| l == url)) {
+                    let _ = core::open_in_browser(&url);
+                }
                 Task::none()
             }
         }

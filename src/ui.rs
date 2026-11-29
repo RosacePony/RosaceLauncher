@@ -1,9 +1,10 @@
 //! The Iced view: black and white theme, sidebar of titles, detail pane.
 
 use crate::core::TitleView;
+use crate::patchnotes::{self, Block, Entry, TitleNotes};
 use crate::{App, Msg};
 use iced::widget::{
-    button, checkbox, column, container, image, progress_bar, row, scrollable, stack, text, Space,
+    button, checkbox, column, container, image, progress_bar, rich_text, row, scrollable, span, stack, text, Space,
 };
 use iced::{
     gradient, Alignment, Background, Border, Color, ContentFit, Element, Font, Length, Padding, Shadow, Theme,
@@ -26,6 +27,23 @@ const LOGO: &[u8] = include_bytes!("../assets/logo.png");
 pub fn embedded_cover(path: &str) -> Option<image::Handle> {
     let name = path.strip_prefix("covers/")?;
     COVERS.get_file(name).map(|f| image::Handle::from_bytes(f.contents().to_vec()))
+}
+
+/// Title page tabs. "Patch notes" only exists for titles installed from a GitHub repo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    Overview,
+    PatchNotes,
+}
+
+/// Titles with a builds repo have patch notes (its releases); store-only titles don't.
+pub fn has_patch_notes(t: &crate::catalog::Title) -> bool {
+    !t.repo.is_empty()
+}
+
+/// The tab actually shown for a title (falls back to Overview without patch notes).
+pub fn effective_tab(tab: Tab, t: &crate::catalog::Title) -> Tab {
+    if has_patch_notes(t) { tab } else { Tab::Overview }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -380,6 +398,24 @@ fn detail(app: &App) -> Element<'_, Msg> {
     if let Some(e) = app.errors.get(id) {
         body = body.push(text(e).color(ERR));
     }
+    let notes = app.notes.get(id);
+    let installed_version = t.installed.as_ref().map(|i| i.version.as_str());
+    let tab = effective_tab(app.tab, &t.title);
+    if has_patch_notes(&t.title) {
+        let count = notes.map(|n| n.entries.len()).unwrap_or(0);
+        let notes_label = if count > 0 { format!("Patch notes ({count})") } else { "Patch notes".to_string() };
+        body = body.push(
+            column![
+                row![tab_button("Overview".to_string(), Tab::Overview, tab), tab_button(notes_label, Tab::PatchNotes, tab)].spacing(4),
+                container(Space::new().width(Length::Fill).height(1)).style(|_| box_style(LINE, None, 0.0)),
+            ]
+            .spacing(0),
+        );
+    }
+    if tab == Tab::PatchNotes {
+        body = body.push(patch_notes(notes, installed_version));
+        return scrollable(column![hero, container(body).padding([24, 36])]).width(Length::Fill).height(Length::Fill).into();
+    }
     body = body.push(text(&t.title.description));
     let mut meta = String::new();
     if let Some(i) = &t.installed {
@@ -394,10 +430,161 @@ fn detail(app: &App) -> Element<'_, Msg> {
     if !meta.is_empty() {
         body = body.push(text(meta).color(MUTED));
     }
-    if let Some(r) = rel.filter(|r| !r.notes.trim().is_empty()) {
-        body = body.push(text("Patch notes").size(18).font(semibold()));
-        body = body.push(container(text(&r.notes)).padding([14, 18]).width(Length::Fill).style(|_| box_style(PANEL, Some(LINE), 6.0)));
+    // What's new: the newest release, rendered like the Patch notes tab.
+    if let Some(e) = notes.and_then(|n| n.entries.iter().find(|e| e.latest)).filter(|e| !e.blocks.is_empty()) {
+        body = body.push(row![text("What's new").size(18).font(semibold()), Space::new().width(Length::Fill), button(text("All patch notes").size(13)).on_press(Msg::Tab(Tab::PatchNotes)).padding([4, 8]).style(ghost_style)].align_y(Alignment::Center));
+        body = body.push(note_card(e, installed_version));
+    } else if let Some(r) = rel.filter(|r| !r.notes.trim().is_empty()) {
+        body = body.push(text("What's new").size(18).font(semibold()));
+        body = body.push(container(text(&r.notes).size(14)).padding([14, 18]).width(Length::Fill).style(|_| box_style(PANEL, Some(LINE), 6.0)));
     }
 
     scrollable(column![hero, container(body).padding([24, 36])]).width(Length::Fill).height(Length::Fill).into()
+}
+
+// ---- patch notes -------------------------------------------------------------------------
+
+fn tab_button<'a>(label: String, tab: Tab, active: Tab) -> Element<'a, Msg> {
+    let on = tab == active;
+    let label = text(label).size(14).font(if on { semibold() } else { Font::DEFAULT });
+    let underline = container(Space::new().width(Length::Fill).height(2)).style(move |_| box_style(if on { WHITE } else { Color::TRANSPARENT }, None, 0.0));
+    button(column![container(label).padding([8, 14]), underline].width(Length::Shrink))
+        .on_press(Msg::Tab(tab))
+        .padding(0)
+        .style(move |_, status| {
+            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style { background: None, text_color: if on || hovered { TEXT } else { MUTED }, ..Default::default() }
+        })
+        .into()
+}
+
+fn pill<'a>(label: &'a str, filled: bool) -> Element<'a, Msg> {
+    if filled {
+        container(text(label).size(11).color(BLACK)).padding([1, 8]).style(|_| box_style(WHITE, None, 99.0)).into()
+    } else {
+        container(text(label).size(11).color(Color::from_rgb(0.85, 0.85, 0.85))).padding([1, 8]).style(|_| box_style(BG, Some(MUTED), 99.0)).into()
+    }
+}
+
+/// "Updated 12 min ago" style age of the saved notes.
+pub fn age(fetched_at: u64, now: u64) -> String {
+    let s = now.saturating_sub(fetched_at);
+    match s {
+        _ if fetched_at == 0 => "never".into(),
+        0..=59 => "just now".into(),
+        60..=3599 => format!("{} min ago", s / 60),
+        3600..=86_399 => format!("{} h ago", s / 3600),
+        _ => format!("{} days ago", s / 86_400),
+    }
+}
+
+fn patch_notes<'a>(notes: Option<&'a TitleNotes>, installed: Option<&'a str>) -> Element<'a, Msg> {
+    let mut col = column![].spacing(14);
+    let Some(n) = notes else {
+        return text("Loading patch notes…").color(MUTED).into();
+    };
+    let status = if n.loading && n.entries.is_empty() {
+        Some(("Loading patch notes…".to_string(), MUTED))
+    } else if let Some(e) = n.offline.as_ref().or(n.error.as_ref()).filter(|_| !n.entries.is_empty()) {
+        Some((format!("Offline: showing the notes saved {} ({e})", age(n.fetched_at, patchnotes::now())), MUTED))
+    } else if let Some(e) = &n.error {
+        Some((e.clone(), ERR))
+    } else if n.entries.is_empty() {
+        Some(("No patch notes yet.".to_string(), MUTED))
+    } else if n.loading {
+        Some(("Checking for new patch notes…".to_string(), MUTED))
+    } else {
+        None
+    };
+    if let Some((s, c)) = status {
+        col = col.push(text(s).size(13).color(c));
+    }
+    for e in &n.entries {
+        col = col.push(note_card(e, installed));
+    }
+    col.into()
+}
+
+fn note_card<'a>(e: &'a Entry, installed: Option<&'a str>) -> Element<'a, Msg> {
+    let is_installed = e.is_installed(installed);
+    let mut head = row![text(&e.title).size(17).font(semibold())].spacing(8).align_y(Alignment::Center);
+    if e.latest {
+        head = head.push(pill("Latest", true));
+    }
+    if e.prerelease {
+        head = head.push(pill("Preview", false));
+    }
+    if is_installed {
+        head = head.push(pill("Installed", false));
+    }
+    head = head.push(Space::new().width(Length::Fill));
+    if let Some(d) = &e.date {
+        head = head.push(text(d).size(13).color(MUTED));
+    }
+    let content: Element<Msg> = if e.blocks.is_empty() { text("No notes for this release.").size(13).color(MUTED).into() } else { blocks_view(&e.blocks) };
+    container(column![head, content].spacing(10))
+        .padding([14, 18])
+        .width(Length::Fill)
+        .style(move |_| box_style(PANEL, Some(if is_installed { MUTED } else { LINE }), 6.0))
+        .into()
+}
+
+fn spans_view<'a>(spans: &'a [patchnotes::Span], size: f32, font: Option<Font>, color: Color) -> Element<'a, Msg> {
+    let parts: Vec<iced::widget::text::Span<'a, String>> = spans
+        .iter()
+        .map(|s| {
+            let f = if s.bold { Some(bold()) } else { font };
+            span(s.text.as_str()).font_maybe(f).color(if s.link.is_some() { WHITE } else { color }).underline(s.link.is_some()).link_maybe(s.link.clone())
+        })
+        .collect();
+    rich_text(parts).on_link_click(Msg::OpenNoteLink).size(size).into()
+}
+
+fn blocks_view(blocks: &[Block]) -> Element<'_, Msg> {
+    let mut col = column![].spacing(6);
+    for (i, b) in blocks.iter().enumerate() {
+        col = col.push(match b {
+            Block::Heading(level, s) => {
+                let size = if *level <= 2 { 15.0 } else { 14.0 };
+                let top = if i == 0 { 0.0 } else { 8.0 };
+                container(spans_view(s, size, Some(semibold()), TEXT)).padding(Padding { top, right: 0.0, bottom: 0.0, left: 0.0 }).into()
+            }
+            Block::Bullet(depth, s) => row![
+                Space::new().width(f32::from(*depth) * 18.0),
+                text(if *depth == 0 { "\u{2022}" } else { "\u{25E6}" }).size(14).color(MUTED),
+                spans_view(s, 14.0, None, Color::from_rgb(0.85, 0.85, 0.85)),
+            ]
+            .spacing(8)
+            .into(),
+            Block::Paragraph(s) => spans_view(s, 14.0, None, Color::from_rgb(0.85, 0.85, 0.85)),
+        });
+    }
+    col.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn patch_notes_tab_for_every_title_with_a_repo() {
+        let c = crate::catalog::parse(include_str!("../catalog.json")).unwrap();
+        for t in &c.titles {
+            assert_eq!(has_patch_notes(t), !t.repo.is_empty(), "{}", t.id);
+            assert_eq!(effective_tab(Tab::PatchNotes, t) == Tab::PatchNotes, has_patch_notes(t));
+        }
+        assert!(c.titles.iter().filter(|t| has_patch_notes(t)).count() >= 4);
+        let store = &crate::catalog::parse(r#"{"titles":[{"id":"x","name":"x","store_url":"https://store.steampowered.com/app/1/"}]}"#).unwrap().titles[0];
+        assert!(!has_patch_notes(store), "store-only titles: no tab");
+        assert_eq!(effective_tab(Tab::PatchNotes, store), Tab::Overview);
+    }
+
+    #[test]
+    fn ages_read_naturally() {
+        assert_eq!(age(0, 100), "never");
+        assert_eq!(age(1000, 1010), "just now");
+        assert_eq!(age(1000, 1000 + 600), "10 min ago");
+        assert_eq!(age(1000, 1000 + 7200), "2 h ago");
+        assert_eq!(age(1000, 1000 + 3 * 86_400), "3 days ago");
+    }
 }

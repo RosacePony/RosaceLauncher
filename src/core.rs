@@ -141,9 +141,17 @@ impl Core {
         if !allowed {
             return Err("This link is not allowed".into());
         }
-        let opener = if cfg!(windows) { "explorer" } else { "xdg-open" };
-        std::process::Command::new(opener).arg(url).spawn().map(|_| ()).map_err(|e| e.to_string())
+        open_in_browser(url)
     }
+}
+
+/// Opens an http(s) URL in the default browser. Callers check the URL against an allowlist first.
+pub fn open_in_browser(url: &str) -> Result<(), String> {
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return Err("This link is not allowed".into());
+    }
+    let opener = if cfg!(windows) { "explorer" } else { "xdg-open" };
+    std::process::Command::new(opener).arg(url).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// Starts a program with administrator rights (Windows UAC prompt) without keeping a console around.

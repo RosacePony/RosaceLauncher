@@ -47,6 +47,31 @@ Edit `catalog.json`:
 Create a GitHub Release (e.g. tag `v0.3.0`) on the game's repo and attach e.g.
 `PonySide-windows.zip` and `PonySide-linux.zip`. Launchers see the new tag and show **Update**.
 
+### Patch notes
+Every title with a `repo` gets a **Patch notes** tab: all of the repo's releases, newest first,
+with the installed version marked. They come from `/repos/OWNER/REPO/releases` (paginated),
+are cached in `<data dir>/patchnotes/<id>.json` with the ETag (a refresh is one conditional
+request, Refresh forces it, automatic checks reuse a cache younger than 10 minutes) and stay
+readable offline. Bodies use a small markdown subset: headings, `-` bullets, `**bold**`, links.
+Write release bodies as sections so every game looks the same:
+
+```
+## New
+- ...
+
+## Changes
+- ...
+
+## Fixes
+- ...
+```
+
+The games' `tools/release.py --notes "New: a | Fix: b | Change: c"` do this (plain bullets are
+Changes). `python tools/backfill_notes.py` previews the same rewrite of older releases into
+`tools/backfill_preview.md`; `--apply` publishes the reviewed preview (`gh release edit`).
+Hand-written notes for specific releases go in `tools/backfill_overrides.json`.
+`python tools/test_notes_tools.py` checks the backfill rules and the games' release scripts.
+
 ### Catalog without rebuilding the launcher
 Launchers read `catalog.json` from this repo's `main` branch (`REMOTE_CATALOG_URL` in
 `src/catalog.rs`), falling back to the copy bundled at build time. Pushing a
