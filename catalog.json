@@ -29,9 +29,16 @@
     {
       "id": "ponyside",
       "name": "PonySide",
-      "description": "PonySide is a 2D top-down fantasy RPG built for cooperative multiplayer adventure. Create your own unique character, team up with friends, and explore a world filled with danger, mystery, and opportunity. Free to play on Steam.",
+      "description": "PonySide is a 2D top-down fantasy RPG built for cooperative multiplayer adventure. Create your own pony, pick one of 16 classes, team up with friends and explore a world full of danger and mystery. Your Steam (Godot) characters are imported automatically.",
       "store_url": "https://store.steampowered.com/app/4157160/PonySide/",
-      "cover": "covers/ponyside.jpg"
+      "cover": "covers/ponyside.jpg",
+      "repo": "RosacePony/PonySide-builds",
+      "platforms": {
+        "windows": {
+          "asset": "(?i)windows.*\\.zip$",
+          "executable": "ponyside.exe"
+        }
+      }
     },
     {
       "id": "rosacelan",

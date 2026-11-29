@@ -1,6 +1,6 @@
 [package]
 name = "rosace-launcher"
-version = "0.5.0"
+version = "0.6.0"
 description = "Rosace Launcher"
 edition = "2021"
 
@@ -27,3 +27,10 @@ include_dir = "0.7"
 opt-level = 3
 lto = "thin"
 strip = true
+
+# Smaller target/ folders: line numbers only for our code, no debug info for dependencies.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
