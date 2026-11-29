@@ -75,7 +75,7 @@ impl Core {
         Ok(catalog
             .titles
             .into_iter()
-            .map(|t| TitleView { supported: t.build().is_some() || t.store_url.is_some(), installed: installed.get(&t.id).cloned(), title: t })
+            .map(|t| TitleView { supported: t.installable() || t.store_url.is_some(), installed: installed.get(&t.id).cloned(), title: t })
             .collect())
     }
 

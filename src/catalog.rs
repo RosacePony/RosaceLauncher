@@ -35,7 +35,9 @@ pub struct Title {
     /// Banner image: a path inside the launcher (`covers/x.jpg`) or an https URL.
     #[serde(default)]
     pub cover: Option<String>,
-    /// Store page (e.g. Steam): the launcher links there instead of installing.
+    /// Store page (e.g. Steam). Without `repo` the title is store-only (link instead of install);
+    /// with `repo` + `platforms` the launcher installs it AND shows a secondary store button.
+    /// Launchers up to 0.5.0 treat any `store_url` as store-only: they keep showing the link.
     #[serde(default)]
     pub store_url: Option<String>,
     #[serde(default)]
@@ -68,6 +70,24 @@ impl Title {
     pub fn build(&self) -> Option<&PlatformBuild> {
         self.platforms.get(PLATFORM)
     }
+
+    /// Whether the launcher can install this title on this platform (a repo + a build for it).
+    pub fn installable(&self) -> bool {
+        !self.repo.is_empty() && self.build().is_some()
+    }
+
+    /// Only a store link: no repo to install from.
+    pub fn store_only(&self) -> bool {
+        self.store_url.is_some() && self.repo.is_empty()
+    }
+
+    /// Label of the store button ("Steam page" for Steam links).
+    pub fn store_label(&self) -> &'static str {
+        match &self.store_url {
+            Some(u) if u.contains("steampowered.com") || u.contains("steamcommunity.com") => "Steam",
+            _ => "Store",
+        }
+    }
 }
 
 pub fn parse(text: &str) -> Result<Catalog, String> {
@@ -85,7 +105,9 @@ pub fn parse(text: &str) -> Result<Catalog, String> {
             if !url.starts_with("https://") {
                 return Err(format!("Store link of '{}' must be an https URL", t.id));
             }
-            continue;
+            if t.repo.is_empty() {
+                continue;
+            }
         }
         if t.repo.split('/').count() != 2 {
             return Err(format!("Invalid repo '{}' for '{}': expected owner/name", t.repo, t.id));
@@ -146,6 +168,21 @@ mod tests {
         assert!(super::parse(bad).is_err());
         let bundled = super::parse(super::BUNDLED).unwrap();
         assert!(bundled.titles.iter().any(|t| t.id == "ponyside" && t.store_url.is_some()));
+    }
+
+    #[test]
+    fn a_title_can_be_installable_and_on_a_store() {
+        let both = r#"{"titles":[{"id":"x","name":"x","repo":"o/x-builds","store_url":"https://store.steampowered.com/app/1/","platforms":{"windows":{"asset":"(?i)windows.*\\.zip$","executable":"x.exe"},"linux":{"asset":"(?i)linux.*\\.tar\\.gz$","executable":"x"},"macos":{"asset":"(?i)mac.*\\.zip$","executable":"x"}}}]}"#;
+        let t = &super::parse(both).unwrap().titles[0];
+        assert!(t.installable() && !t.store_only());
+        assert_eq!(t.store_label(), "Steam");
+        let store = &super::parse(r#"{"titles":[{"id":"x","name":"x","store_url":"https://example.itch.io/x"}]}"#).unwrap().titles[0];
+        assert!(store.store_only() && !store.installable());
+        assert_eq!(store.store_label(), "Store");
+        // A repo next to a store link is validated like any installable title.
+        assert!(super::parse(r#"{"titles":[{"id":"x","name":"x","repo":"bad","store_url":"https://store.steampowered.com/app/1/"}]}"#).is_err());
+        let bad_regex = r#"{"titles":[{"id":"x","name":"x","repo":"o/r","store_url":"https://store.steampowered.com/app/1/","platforms":{"windows":{"asset":"(","executable":"x.exe"}}}]}"#;
+        assert!(super::parse(bad_regex).is_err());
     }
 
     #[test]

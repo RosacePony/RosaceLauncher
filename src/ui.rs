@@ -42,14 +42,15 @@ pub enum Status {
 pub fn status(app: &App, t: &TitleView) -> Status {
     let id = &t.title.id;
     let rel = app.releases.get(id).and_then(|r| r.as_ref().ok());
-    if t.title.store_url.is_some() {
+    if t.title.store_only() {
         return Status::Store;
     }
     if app.progress.contains_key(id) {
         return Status::Busy;
     }
-    if !t.supported {
-        return Status::Unsupported;
+    if !t.title.installable() {
+        // No build for this system: a store page is still worth showing.
+        return if t.title.store_url.is_some() { Status::Store } else { Status::Unsupported };
     }
     let Some(installed) = &t.installed else {
         return if rel.is_some() { Status::Available } else { Status::Unavailable };
@@ -256,7 +257,7 @@ fn item<'a>(app: &'a App, t: &'a TitleView) -> Element<'a, Msg> {
         Status::Update => Some(container(text("Update").size(11).color(BLACK)).padding([1, 7]).style(|_| box_style(WHITE, None, 99.0)).into()),
         Status::Installed => Some(container(text("Installed").size(11).color(Color::from_rgb(0.85, 0.85, 0.85))).padding([1, 7]).style(|_| box_style(BG, Some(LINE), 99.0)).into()),
         Status::Busy => Some(container(text("…").size(11).color(MUTED)).padding([1, 7]).style(|_| box_style(BG, Some(LINE), 99.0)).into()),
-        Status::Store => Some(container(text("Steam").size(11).color(MUTED)).padding([1, 7]).style(|_| box_style(BG, Some(LINE), 99.0)).into()),
+        Status::Store => Some(container(text(t.title.store_label()).size(11).color(MUTED)).padding([1, 7]).style(|_| box_style(BG, Some(LINE), 99.0)).into()),
         _ => None,
     };
     let mut r = row![text(&t.title.name).size(14), Space::new().width(Length::Fill)].align_y(Alignment::Center);
@@ -284,8 +285,9 @@ fn detail(app: &App) -> Element<'_, Msg> {
     match s {
         Status::Store => {
             let url = t.title.store_url.clone().unwrap_or_default();
-            actions = actions.push(button(text("View on Steam").size(16).font(semibold())).on_press(Msg::Store(url)).padding([12, 40]).style(primary_style));
-            actions = actions.push(text("Available on Steam").color(MUTED));
+            let label = t.title.store_label();
+            actions = actions.push(button(text(format!("View on {label}")).size(16).font(semibold())).on_press(Msg::Store(url)).padding([12, 40]).style(primary_style));
+            actions = actions.push(text(format!("Available on {label}")).color(MUTED));
         }
         Status::Busy => {
             let p = &app.progress[id];
@@ -331,6 +333,13 @@ fn detail(app: &App) -> Element<'_, Msg> {
         }
         Status::Unsupported => actions = actions.push(text("Not available on this system yet.").color(MUTED)),
         Status::Unavailable => actions = actions.push(text(rel_err.cloned().unwrap_or_else(|| "Checking for releases…".into())).color(MUTED)),
+    }
+    // Installable titles that are also on a store: a secondary button to the store page.
+    if s != Status::Store {
+        if let Some(url) = &t.title.store_url {
+            let label = if t.title.store_label() == "Steam" { "Steam page" } else { "Store page" };
+            actions = actions.push(btn(label, Msg::Store(url.clone()), secondary_style));
+        }
     }
 
     // Banner with the title over a bottom fade; plain panel when the title has no cover.

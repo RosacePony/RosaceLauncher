@@ -157,7 +157,7 @@ impl App {
                 self.releases.clear();
                 let mut tasks = Vec::new();
                 for t in &self.titles {
-                    if t.supported && t.title.store_url.is_none() {
+                    if t.title.installable() {
                         tasks.push(self.release_task(&t.title.id));
                     }
                     if let Some(c) = &t.title.cover {

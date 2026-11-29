@@ -30,7 +30,7 @@ Edit `catalog.json`:
   "description": "…",
   "repo": "RosacePony/PonySide2025",      // GitHub owner/repo (must be public)
   "cover": "covers/ponyside.jpg",         // optional banner: file in assets/covers/ or an https URL
-  "store_url": "https://store.steampowered.com/app/…", // optional: link to a store instead of installing (no repo/platforms needed)
+  "store_url": "https://store.steampowered.com/app/…", // optional: store page. Alone (no repo/platforms) = link instead of installing; with repo + platforms = install/play AND a "Steam page" button (launchers <= 0.5.0 only show the link)
   "platforms": {
     "windows": { "asset": "(?i)windows.*\\.zip$", "executable": "PonySide.exe" },
     "linux":   { "asset": "(?i)linux.*\\.(zip|tar\\.gz)$", "executable": "PonySide.x86_64", "args": [] }
