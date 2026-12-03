@@ -309,7 +309,9 @@ fn detail(app: &App) -> Element<'_, Msg> {
         }
         Status::Busy => {
             let p = &app.progress[id];
-            let (pct, label) = if p.stage == "extract" {
+            let (pct, label) = if p.stage == "check" {
+                (0.0, "Checking installed files…".to_string())
+            } else if p.stage == "extract" {
                 (100.0, "Installing…".to_string())
             } else {
                 let pct = if p.total > 0 { p.downloaded as f32 / p.total as f32 * 100.0 } else { 0.0 };

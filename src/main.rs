@@ -3,6 +3,7 @@
 mod catalog;
 mod core;
 mod install;
+mod incremental;
 mod patchnotes;
 mod state;
 mod ui;

@@ -1,6 +1,7 @@
 //! GitHub Releases lookup, download, extraction.
 
 use crate::catalog::Title;
+use crate::incremental;
 use crate::state::Installed;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -40,6 +41,15 @@ pub struct ReleaseInfo {
     pub download_url: String,
     /// Expected SHA-256 of the file (lowercase hex), from GitHub.
     pub sha256: Option<String>,
+    #[serde(skip)]
+    pub(crate) manifest: Option<UpdateManifest>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct UpdateManifest {
+    pub url: String,
+    pub size: u64,
+    pub sha256: String,
 }
 
 /// The lowercase hex SHA-256 in a GitHub asset digest ("sha256:<64 hex>").
@@ -56,7 +66,7 @@ pub fn hex(bytes: &[u8]) -> String {
 #[derive(Clone, Debug, Serialize)]
 pub struct Progress {
     pub id: String,
-    pub stage: &'static str, // "download" | "extract" | "done"
+    pub stage: &'static str, // "check" | "download" | "extract" | "done"
     pub downloaded: u64,
     pub total: u64,
 }
@@ -67,6 +77,52 @@ pub fn client() -> reqwest::Client {
         .connect_timeout(Duration::from_secs(15))
         .build()
         .expect("http client")
+}
+
+fn allowed_asset_url(url: &reqwest::Url) -> bool {
+    url.scheme() == "https"
+        && url.username().is_empty() && url.password().is_none() && url.port().is_none()
+        && matches!(url.host_str(), Some("github.com" | "release-assets.githubusercontent.com" | "objects.githubusercontent.com"))
+}
+
+fn asset_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .user_agent(concat!("RosaceLauncher/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(30))
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 5 || !allowed_asset_url(attempt.url()) {
+                attempt.error("Untrusted release asset redirect")
+            } else {
+                attempt.follow()
+            }
+        }))
+        .build().expect("release asset client")
+}
+
+fn asset_url(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|url| allowed_asset_url(&url) && url.host_str() == Some("github.com"))
+}
+
+fn find_manifest(assets: &[GhAsset], archive: &GhAsset) -> Option<UpdateManifest> {
+    if !archive.name.to_ascii_lowercase().ends_with(".zip") {
+        return None;
+    }
+    parse_digest(archive.digest.as_deref())?;
+    let name = format!("{}.update.json", archive.name);
+    let mut matching = assets.iter().filter(|asset| asset.name == name);
+    let sidecar = matching.next()?;
+    if matching.next().is_some() || !asset_url(&sidecar.browser_download_url)
+        || sidecar.size == 0 || sidecar.size > incremental::MAX_MANIFEST
+    {
+        return None;
+    }
+    Some(UpdateManifest {
+        url: sidecar.browser_download_url.clone(),
+        size: sidecar.size,
+        sha256: parse_digest(sidecar.digest.as_deref())?,
+    })
 }
 
 pub async fn latest_release(client: &reqwest::Client, title: &Title) -> Result<ReleaseInfo, String> {
@@ -91,8 +147,15 @@ pub async fn latest_release(client: &reqwest::Client, title: &Title) -> Result<R
     let asset = rel
         .assets
         .iter()
-        .find(|a| re.is_match(&a.name))
+        .find(|a| !a.name.ends_with(".update.json") && re.is_match(&a.name))
         .ok_or_else(|| format!("Release {} has no file matching {}", rel.tag_name, build.asset))?;
+    if !asset_url(&asset.browser_download_url) {
+        return Err("Untrusted release asset URL".into());
+    }
+    let sha256 = parse_digest(asset.digest.as_deref());
+    if asset.digest.as_ref().is_some_and(|digest| !digest.is_empty()) && sha256.is_none() {
+        return Err("Invalid GitHub archive digest".into());
+    }
     Ok(ReleaseInfo {
         name: rel.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| rel.tag_name.clone()),
         tag: rel.tag_name,
@@ -101,7 +164,8 @@ pub async fn latest_release(client: &reqwest::Client, title: &Title) -> Result<R
         asset_name: asset.name.clone(),
         size: asset.size,
         download_url: asset.browser_download_url.clone(),
-        sha256: parse_digest(asset.digest.as_deref()),
+        sha256,
+        manifest: (title.category == "game").then(|| find_manifest(&rel.assets, asset)).flatten(),
     })
 }
 
@@ -113,94 +177,173 @@ pub async fn install(
     title: &Title,
     on_progress: &(dyn Fn(Progress) + Send + Sync),
 ) -> Result<Installed, String> {
-    let build = title.build().ok_or("Not available on this platform")?.clone();
     let info = latest_release(client, title).await?;
+    install_release(&asset_client(), data_dir, title, info, on_progress).await
+}
 
-    let downloads = data_dir.join("downloads");
+async fn install_release(
+    client: &reqwest::Client,
+    data_dir: &Path,
+    title: &Title,
+    info: ReleaseInfo,
+    on_progress: &(dyn Fn(Progress) + Send + Sync),
+) -> Result<Installed, String> {
+    let exe = title.build().ok_or("Not available on this platform")?.executable.replace('\\', "/");
+    if exe.split('/').any(|p| p.is_empty() || p == "." || p == ".." || p.contains(':')) {
+        return Err("Unsafe executable path".into());
+    }
     let games = data_dir.join("games");
-    fs::create_dir_all(&downloads).map_err(|e| e.to_string())?;
     fs::create_dir_all(&games).map_err(|e| e.to_string())?;
-    let part = downloads.join(format!("{}.part", title.id));
-
-    // Download with progress.
-    let resp = client
-        .get(&info.download_url)
-        .send()
-        .await
-        .and_then(|r| r.error_for_status())
-        .map_err(|e| format!("Download failed: {e}"))?;
-    let total = resp.content_length().unwrap_or(info.size);
-    let mut file = tokio::fs::File::create(&part).await.map_err(|e| e.to_string())?;
-    let mut stream = resp.bytes_stream();
-    let mut downloaded = 0u64;
-    let mut hasher = Sha256::new();
-    let mut last = Instant::now();
-    let progress = |stage, downloaded| Progress { id: title.id.clone(), stage, downloaded, total };
-    on_progress(progress("download", 0));
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| format!("Download interrupted: {e}"))?;
-        file.write_all(&chunk).await.map_err(|e| e.to_string())?;
-        hasher.update(&chunk);
-        downloaded += chunk.len() as u64;
-        if last.elapsed() > Duration::from_millis(120) {
-            on_progress(progress("download", downloaded));
-            last = Instant::now();
-        }
-    }
-    file.flush().await.map_err(|e| e.to_string())?;
-    drop(file);
-    // Integrity: the file must match the SHA-256 GitHub recorded at upload time.
-    let got = hex(&hasher.finalize());
-    match &info.sha256 {
-        Some(want) if *want != got => {
-            let _ = fs::remove_file(&part);
-            return Err(format!("Download corrupted or tampered with (SHA-256 mismatch: expected {want}, got {got}). Nothing was installed."));
-        }
-        Some(_) => {}
-        None => eprintln!("{}: GitHub gave no checksum for {}; installed without verification", title.id, info.asset_name),
-    }
-    on_progress(progress("extract", downloaded));
-
-    // Extract off the async runtime.
-    let staging = games.join(format!(".{}.staging", title.id));
+    is_real_dir_if_present(&games)?;
     let target = games.join(&title.id);
-    let asset_name = info.asset_name.clone();
-    let part2 = part.clone();
-    let staging2 = staging.clone();
-    let exe = build.executable.clone();
-    tokio::task::spawn_blocking(move || -> Result<(), String> {
-        extract(&part2, &asset_name, &staging2)?;
-        if !staging2.join(&exe).is_file() {
-            flatten_single_dir(&staging2)?;
+    let backup = games.join(format!(".{}.backup", title.id));
+    let lock = fs::OpenOptions::new().write(true).create(true).truncate(false)
+        .open(games.join(format!(".{}.lock", title.id))).map_err(|e| e.to_string())?;
+    lock.try_lock().map_err(|e| format!("Game install is busy: {e}"))?;
+    recover_install(&target, &backup)?;
+    let existing = is_real_dir_if_present(&target)?;
+    let progress = |stage, downloaded, total| on_progress(Progress { id: title.id.clone(), stage, downloaded, total });
+    let new_attempt = || tempfile::Builder::new().prefix(".install-").tempdir_in(&games).map_err(|e| e.to_string());
+    let mut work = new_attempt()?;
+    let mut result = None;
+    if existing && info.manifest.is_some() {
+        match incremental::stage(client, &info, &target, work.path(), &exe, progress).await {
+            Ok(bytes) => result = Some(bytes),
+            Err(e) => {
+                eprintln!("{}: incremental update unavailable ({e}); downloading full archive", title.id);
+                work.close().map_err(|e| format!("Could not clean incremental staging: {e}"))?;
+                work = new_attempt()?;
+            }
         }
-        if !staging2.join(&exe).is_file() {
-            let _ = fs::remove_dir_all(&staging2);
-            return Err(format!("'{exe}' not found in {asset_name}"));
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-
-    if target.exists() {
-        fs::remove_dir_all(&target)
-            .map_err(|e| format!("Could not remove old version (is the game running?): {e}"))?;
     }
-    fs::rename(&staging, &target).map_err(|e| e.to_string())?;
-    let _ = fs::remove_file(&part);
-
+    let staging = work.path().join("staging");
+    let (downloaded, total) = match result {
+        Some(bytes) => bytes,
+        None => {
+            download_full(client, &info, work.path(), &exe, progress).await?;
+            (info.size, info.size)
+        }
+    };
+    if incremental::regular_file(&staging, &exe).is_none() {
+        return Err(format!("'{exe}' not found in {}", info.asset_name));
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(target.join(&build.executable), fs::Permissions::from_mode(0o755));
+        fs::set_permissions(staging.join(&exe), fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
     }
-
-    on_progress(progress("done", downloaded));
+    promote(&staging, &target, &backup)?;
+    progress("done", downloaded, total);
     Ok(Installed {
         version: info.tag,
         asset: info.asset_name,
         installed_at: SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
     })
+}
+
+async fn download_full(
+    client: &reqwest::Client,
+    info: &ReleaseInfo,
+    work: &Path,
+    exe: &str,
+    progress: impl Fn(&'static str, u64, u64),
+) -> Result<(), String> {
+    progress("download", 0, info.size);
+    let resp = client.get(&info.download_url).header(reqwest::header::ACCEPT_ENCODING, "identity")
+        .send().await.map_err(|e| format!("Download failed: {e}"))?;
+    incremental::check_response(&resp, reqwest::StatusCode::OK, info.size)?;
+    let part = work.join("archive");
+    let mut file = tokio::fs::File::create_new(&part).await.map_err(|e| e.to_string())?;
+    let mut stream = resp.bytes_stream();
+    let mut downloaded = 0u64;
+    let mut hasher = Sha256::new();
+    let mut last = Instant::now();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| format!("Download interrupted: {e}"))?;
+        downloaded = downloaded.checked_add(chunk.len() as u64).filter(|n| *n <= info.size)
+            .ok_or("Download exceeds expected size")?;
+        file.write_all(&chunk).await.map_err(|e| e.to_string())?;
+        hasher.update(&chunk);
+        if last.elapsed() > Duration::from_millis(120) {
+            progress("download", downloaded, info.size);
+            last = Instant::now();
+        }
+    }
+    file.flush().await.map_err(|e| e.to_string())?;
+    drop(file);
+    if downloaded != info.size {
+        return Err("Archive size mismatch; nothing was installed".into());
+    }
+    let got = hex(&hasher.finalize());
+    match &info.sha256 {
+        Some(want) if *want != got => return Err("Archive SHA-256 mismatch; nothing was installed".into()),
+        Some(_) => {}
+        // Compatibility with legacy releases for which GitHub returns no digest.
+        None => eprintln!("GitHub gave no checksum for {}; using legacy download", info.asset_name),
+    }
+    progress("extract", downloaded, info.size);
+    let staging = work.join("staging");
+    let asset = info.asset_name.clone();
+    let exe = exe.to_owned();
+    tokio::task::spawn_blocking(move || {
+        extract(&part, &asset, &staging)?;
+        if incremental::regular_file(&staging, &exe).is_none() {
+            flatten_single_dir(&staging)?;
+        }
+        Ok(())
+    }).await.map_err(|e| e.to_string())?
+}
+
+fn recover_install(target: &Path, backup: &Path) -> Result<(), String> {
+    if is_real_dir_if_present(backup)? {
+        if is_real_dir_if_present(target)? {
+            fs::remove_dir_all(backup).map_err(|e| format!("Could not clean previous version: {e}"))?;
+        } else {
+            fs::rename(backup, target).map_err(|e| format!("Could not restore previous version: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn is_real_dir_if_present(path: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(m) if m.is_dir() && !is_link(&m) => Ok(true),
+        Ok(_) => Err(format!("Expected a regular directory: {}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+pub(crate) fn is_link(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // FILE_ATTRIBUTE_REPARSE_POINT, including directory junctions.
+        meta.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    meta.file_type().is_symlink()
+}
+
+fn promote(staging: &Path, target: &Path, backup: &Path) -> Result<(), String> {
+    let had_old = is_real_dir_if_present(target)?;
+    if had_old {
+        fs::rename(target, backup)
+            .map_err(|e| format!("Could not move old version (is the game running?): {e}"))?;
+    }
+    if let Err(e) = fs::rename(staging, target) {
+        if had_old {
+            fs::rename(backup, target).map_err(|restore| {
+                format!("Update could not be activated: {e}; could not restore previous version from {}: {restore}", backup.display())
+            })?;
+        }
+        return Err(format!("Update could not be activated: {e}"));
+    }
+    if had_old {
+        // A locked old file shouldn't turn a successful promotion into a failed update.
+        let _ = fs::remove_dir_all(backup);
+    }
+    Ok(())
 }
 
 fn extract(archive: &Path, asset_name: &str, dest: &Path) -> Result<(), String> {
@@ -237,7 +380,10 @@ fn extract(archive: &Path, asset_name: &str, dest: &Path) -> Result<(), String> 
         // tar's unpack refuses entries escaping dest.
         tar::Archive::new(gz).unpack(dest).map_err(|e| format!("Bad archive: {e}"))?;
     } else {
-        // Single file release (.exe, .AppImage...).
+        // Single file release (.exe, .AppImage...). The asset name must be one basename.
+        if asset_name.is_empty() || asset_name == "." || asset_name == ".." || asset_name.contains(['/', '\\', ':']) {
+            return Err("Unsafe release asset name".into());
+        }
         fs::copy(archive, dest.join(asset_name)).map_err(|e| e.to_string())?;
     }
     Ok(())
@@ -249,10 +395,11 @@ fn flatten_single_dir(dest: &Path) -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .filter_map(|e| e.ok().map(|e| e.path()))
         .collect();
-    if entries.len() != 1 || !entries[0].is_dir() {
+    if entries.len() != 1 || !is_real_dir_if_present(&entries[0]).unwrap_or(false) {
         return Ok(());
     }
-    let tmp = dest.join(".flatten-tmp");
+    // Use a sibling in the private work directory, not a path the archive could occupy.
+    let tmp = dest.with_file_name("flatten");
     fs::rename(&entries[0], &tmp).map_err(|e| e.to_string())?;
     for e in fs::read_dir(&tmp).map_err(|e| e.to_string())? {
         let p = e.map_err(|e| e.to_string())?.path();
@@ -264,6 +411,32 @@ fn flatten_single_dir(dest: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    include!("install_http.rs");
+
+    #[test]
+    fn recovery_restores_old_install_if_promotion_was_interrupted() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("game");
+        let backup = root.path().join(".game.backup");
+        fs::create_dir(&backup).unwrap();
+        fs::write(backup.join("old.exe"), b"old").unwrap();
+        recover_install(&target, &backup).unwrap();
+        assert_eq!(fs::read(target.join("old.exe")).unwrap(), b"old");
+        assert!(!backup.exists());
+    }
+
+    #[test]
+    fn failed_promotion_restores_old_install() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("game");
+        let backup = root.path().join(".game.backup");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("old.exe"), b"old").unwrap();
+        assert!(promote(&root.path().join("missing"), &target, &backup).is_err());
+        assert_eq!(fs::read(target.join("old.exe")).unwrap(), b"old");
+        assert!(!backup.exists());
+    }
 
     #[test]
     fn digests_parse_and_hash_matches() {
